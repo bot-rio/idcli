@@ -31,6 +31,7 @@ const (
 // ANSI color codes
 const (
 	colorReset  = "\033[0m"
+	colorRed    = "\033[31m"
 	colorGreen  = "\033[32m"
 	colorYellow = "\033[33m"
 	colorCyan   = "\033[36m"
@@ -38,6 +39,15 @@ const (
 )
 
 func colorize(color, text string) string {
+	// Check if stdout is a terminal
+	fileInfo, _ := os.Stdout.Stat()
+	isTerminal := (fileInfo.Mode() & os.ModeCharDevice) != 0
+
+	// Also check for NO_COLOR environment variable (https://no-color.org/)
+	if os.Getenv("NO_COLOR") != "" || !isTerminal {
+		return text
+	}
+
 	return color + text + colorReset
 }
 
@@ -51,6 +61,10 @@ func warning(text string) string {
 
 func info(text string) string {
 	return colorize(colorCyan, text)
+}
+
+func failure(text string) string {
+	return colorize(colorRed, "✗ "+text)
 }
 
 type Config struct {
@@ -409,7 +423,7 @@ func main() {
 
 			config, err := loadConfig(configPath)
 			if err != nil {
-				return fmt.Errorf("loading config from %s: %w", configPath, err)
+				return fmt.Errorf("loading config from %s: %w", info(configPath), err)
 			}
 
 			// Use client credentials flow if flag is set
@@ -441,20 +455,20 @@ func main() {
 							fmt.Println(string(jsonOutput))
 						} else {
 							fmt.Println(success("Using cached token"))
-							fmt.Printf("Access Token: %s\n", cachedToken.AccessToken)
+							fmt.Printf("%s: %s\n", info("Access Token"), cachedToken.AccessToken)
 							if cachedToken.RefreshToken != "" {
-								fmt.Printf("Refresh Token: %s\n", cachedToken.RefreshToken)
+								fmt.Printf("%s: %s\n", info("Refresh Token"), cachedToken.RefreshToken)
 							}
 							if cachedToken.ExpiresAt > 0 {
 								expiresIn := cachedToken.ExpiresAt - time.Now().Unix()
-								fmt.Printf("Expires in: %s\n", info(fmt.Sprintf("%d seconds", expiresIn)))
+								fmt.Printf("%s: %s\n", info("Expires in"), fmt.Sprintf("%d seconds", expiresIn))
 							}
 							fmt.Printf("\n%s\n", colorize(colorGray, "Use --refresh to force re-authentication"))
 						}
 						return nil
 					}
 					if !quietMode {
-						fmt.Println("Cached token expired, re-authenticating...")
+						fmt.Println(warning("Cached token expired, re-authenticating..."))
 					}
 				}
 			}
@@ -624,7 +638,7 @@ func main() {
 		Use:   "upgrade",
 		Short: "Upgrade to the latest version",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fmt.Println("Checking for latest version...")
+			fmt.Println(info("Checking for latest version..."))
 			latestVersion, err := checkLatestVersion()
 			if err != nil {
 				return fmt.Errorf("failed to check for updates: %w", err)
@@ -632,11 +646,11 @@ func main() {
 
 			currentVersion := strings.TrimPrefix(version, "v")
 			if latestVersion == currentVersion {
-				fmt.Printf("You're already on the latest version (v%s)\n", currentVersion)
+				fmt.Println(success(fmt.Sprintf("You're already on the latest version (v%s)", currentVersion)))
 				return nil
 			}
 
-			fmt.Printf("Upgrading from v%s to v%s...\n", currentVersion, latestVersion)
+			fmt.Printf("Upgrading from v%s to %s...\n", currentVersion, info("v"+latestVersion))
 
 			// Determine archive name based on platform (GoReleaser format)
 			var archiveName, archFormat string
@@ -763,7 +777,7 @@ func main() {
 			}
 
 			fmt.Println(info("Cached token found"))
-			fmt.Printf("Token type: %s\n", cachedToken.TokenType)
+			fmt.Printf("Token type: %s\n", info(cachedToken.TokenType))
 
 			// Check expiration
 			if cachedToken.ExpiresAt == 0 {
@@ -773,15 +787,15 @@ func main() {
 				fmt.Println(success(fmt.Sprintf("Valid (expires in %d seconds / ~%d minutes)", expiresIn, expiresIn/60)))
 			} else {
 				expiredAgo := time.Now().Unix() - cachedToken.ExpiresAt
-				fmt.Println(colorize(colorYellow, fmt.Sprintf("✗ Expired (%d seconds ago / ~%d minutes ago)", expiredAgo, expiredAgo/60)))
+				fmt.Println(failure(fmt.Sprintf("Expired (%d seconds ago / ~%d minutes ago)", expiredAgo, expiredAgo/60)))
 				fmt.Printf("\n%s\n", colorize(colorGray, "Run 'idcli --refresh' to re-authenticate"))
 				return fmt.Errorf("token expired")
 			}
 
 			// Show token info
-			fmt.Printf("\nAccess Token: %s\n", cachedToken.AccessToken)
+			fmt.Printf("\n%s: %s\n", info("Access Token"), cachedToken.AccessToken)
 			if cachedToken.RefreshToken != "" {
-				fmt.Printf("Refresh Token: %s\n", cachedToken.RefreshToken)
+				fmt.Printf("%s: %s\n", info("Refresh Token"), cachedToken.RefreshToken)
 			}
 
 			return nil
@@ -819,7 +833,7 @@ func main() {
 			// Load and validate config
 			config, err := loadConfig(configPath)
 			if err != nil {
-				return fmt.Errorf("✗ Invalid config: %w", err)
+				return fmt.Errorf("%s %w", failure("Invalid config:"), err)
 			}
 
 			// Validate required fields
@@ -838,24 +852,24 @@ func main() {
 			}
 
 			if len(errors) > 0 {
-				fmt.Println("✗ Configuration validation failed:")
+				fmt.Println(failure("Configuration validation failed:"))
 				for _, errMsg := range errors {
-					fmt.Println(errMsg)
+					fmt.Println(colorize(colorRed, errMsg))
 				}
 				return fmt.Errorf("configuration validation failed")
 			}
 
 			// All good
-			fmt.Println(success(fmt.Sprintf("Configuration valid (%s)", configPath)))
-			fmt.Printf("\nIssuer: %s\n", config.OAuth2.Issuer)
-			fmt.Printf("Client ID: %s\n", config.OAuth2.ClientID)
+			fmt.Println(success(fmt.Sprintf("Configuration valid (%s)", info(configPath))))
+			fmt.Printf("\n%s: %s\n", info("Issuer"), config.OAuth2.Issuer)
+			fmt.Printf("%s: %s\n", info("Client ID"), config.OAuth2.ClientID)
 			if config.OAuth2.ClientSecret != "" {
-				fmt.Printf("Client Secret: %s\n", "***configured***")
+				fmt.Printf("%s: %s\n", info("Client Secret"), colorize(colorGray, "***configured***"))
 			} else {
-				fmt.Printf("Client Secret: %s\n", "(not set)")
+				fmt.Printf("%s: %s\n", info("Client Secret"), colorize(colorGray, "(not set)"))
 			}
-			fmt.Printf("Redirect URI: %s\n", config.OAuth2.RedirectURI)
-			fmt.Printf("Scopes: %s\n", strings.Join(config.OAuth2.Scopes, ", "))
+			fmt.Printf("%s: %s\n", info("Redirect URI"), config.OAuth2.RedirectURI)
+			fmt.Printf("%s: %s\n", info("Scopes"), strings.Join(config.OAuth2.Scopes, ", "))
 
 			return nil
 		},
@@ -921,7 +935,7 @@ PowerShell:
 	rootCmd.AddCommand(completionCmd)
 
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s %v\n", failure("Error:"), err)
 		os.Exit(1)
 	}
 } 
